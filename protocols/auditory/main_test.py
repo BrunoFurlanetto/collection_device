@@ -1,33 +1,14 @@
 import json
 
 import uasyncio as asyncio
-from machine import Pin, PWM
+from machine import Pin
 from time import sleep
 from random import randint, choice
 import utime
 
 from protocols.auditory.familiarization import auditory_choice_familiarization, auditory_simple_familiarization
+from protocols.utils.buzzer import safe_buzzer_init, safe_buzzer_cleanup
 from protocols.utils.utils import reaction_time, save_data, anticipation_test
-
-
-def safe_buzzer_init(port):
-    pin = Pin(port, Pin.OUT)
-    pin.value(0)
-    sleep(0.01)
-    pwm = PWM(pin, freq=500, duty_u16=0)
-    sleep(0.01)
-
-    return pwm
-
-
-def safe_buzzer_cleanup(buzzer, port):
-    """
-    Limpeza segura do buzzer
-    """
-    buzzer.duty_u16(0)
-    sleep(0.01)
-    buzzer.deinit()
-    Pin(port, Pin.OUT).value(0)
 
 
 def auditory_choice_test():
