@@ -1,10 +1,11 @@
 import json
-import subprocess
+import os
 from datetime import datetime
 
 from time import sleep
 
 from src.interface.gui.temp_messages import TempAlert
+from src.serialcom.esp_files import EspFiles, EspError
 
 stimuli = ['visual', 'auditory', 'tactile']
 # from src.get_remote_files import get_test_files
@@ -26,59 +27,51 @@ def get_test_files(master, alert=None):
     with open('src/config/session_config.json', 'r') as f:
         SESSION_CONFIG = json.load(f)
 
-    # TempAlert(master, 'Processando os resultados obtidos...')
     date = datetime.now().strftime('%Y-%m-%d_%H-%M')
     port = SESSION_CONFIG['PORT']
-    tests_not_found = []
     participant_code = SESSION_CONFIG['PARTICIPANT_CODE'].lower()
+    tests_not_found = []
+    os.makedirs('results', exist_ok=True)
 
-    for stimulus in stimuli:
+    try:
+        with EspFiles(port) as esp:
+            remote_files = esp.listdir()
 
-        try:
-            command = f'venv\\Scripts\\ampy -p {port} get {stimulus}_simple_test.dat results\\trs_{stimulus[0:1]}_{participant_code}_{date}.dat'
-            result = subprocess.run(
-                command,
-                shell=True,
-                capture_output=True,
-                text=True
-            )
+            for stimulus in stimuli:
+                for test_type, prefix, label in (('simple', 'trs', 'simples'), ('choice', 'tre', 'escolha')):
+                    remote = f'{stimulus}_{test_type}_test.dat'
 
-            if result.returncode != 0:
-                tests_not_found.append(f'{stimulus} simples')
+                    if remote not in remote_files:
+                        tests_not_found.append(f'{stimulus} {label}')
 
-            subprocess.run(
-                f'venv\\Scripts\\ampy -p {port} rm {stimulus}_simple_test.dat',
-                capture_output=True,
-                text=True,
-                shell=True
-            )
-        except Exception as e:
-            alert(f'Erro: {e}')
+                        continue
 
-        try:
-            command = f'venv\\Scripts\\ampy -p {port} get {stimulus}_choice_test.dat results\\tre_{stimulus[0:1]}_{participant_code}_{date}.dat'
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                shell=True
-            )
+                    local = os.path.join('results', f'{prefix}_{stimulus[0:1]}_{participant_code}_{date}.dat')
 
-            if result.returncode != 0:
-                tests_not_found.append(f'{stimulus} escolha.')
+                    try:
+                        data = esp.get(remote)
 
-            subprocess.run(
-                rf'venv\\Scripts\\ampy -p {port} rm {stimulus}_choice_test.dat',
-                capture_output=True,
-                text=True,
-                shell=True
-            )
-        except Exception as e:
-            alert(f'Erro: {e}')
+                        with open(local, 'wb') as f:
+                            f.write(data)
+                    except Exception as e:
+                        alert(f'Erro ao buscar {remote}: {e}')
+                        tests_not_found.append(f'{stimulus} {label}')
+
+                        continue
+
+                    # Só apaga do ESP depois que o arquivo foi salvo no computador
+                    esp.remove(remote)
+    except EspError as e:
+        alert(f'Erro ao acessar o ESP: {e}\nOs arquivos continuam no ESP.', duration=5000)
+        sleep(5)
+
+        return
 
     alert('Os arquivos resultantes dos testes estão na pasta "results".', duration=2000)
     sleep(2)
-    alert(f'Arquivos dos seguintes testes não foram encontrados: {", ".join(tests_not_found)}.', duration=5000)
-    sleep(5)
+
+    if tests_not_found:
+        alert(f'Arquivos dos seguintes testes não foram encontrados: {", ".join(tests_not_found)}.', duration=5000)
+        sleep(5)
 
     return

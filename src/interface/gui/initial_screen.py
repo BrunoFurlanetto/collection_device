@@ -1,6 +1,3 @@
-import subprocess
-import sys
-
 import tkinter as tk
 from tkinter import ttk
 import os
@@ -9,9 +6,9 @@ import random
 from tkinter import messagebox
 
 from src.graph.main import ReactionTimeAnalyzer
-from src.interface.gui.ports_config import configure_ports
+from src.interface.gui.ports_config import configure_ports, load_config as load_ports_config
 from src.interface.gui.execution_screen import start_execution_screen
-from src.serialcom.serial_command import soft_reset_esp
+from src.serialcom.esp_files import EspFiles, EspError
 
 
 SENSORY_MODES = ['Visual', 'Auditivo', 'Tátil']
@@ -119,74 +116,54 @@ def submit_data(port, code, hand, root, via_order_vars, test_order_vars):
 
         messagebox.showinfo("Sucesso", "Configurações salvas com sucesso.")
         root.destroy()
-        send_config_to_esp()
-        start_execution_screen()
+
+        if send_config_to_esp():
+            start_execution_screen()
+        else:
+            initial_screen()
     except Exception as e:
         messagebox.showerror("Erro", f"Ocorreu um erro durante o salvamento das configurações: {e}")
 
 
 def send_config_to_esp():
-    # 1) lê o JSON salvo
+    """
+    Envia as configurações da sessão e das portas para o ESP. Em caso de falha, oferece tentar de novo.
+    :return: True se as configurações chegaram ao ESP
+    """
     base = os.path.dirname(__file__)  # .../src/interface/gui
     cfg = os.path.abspath(os.path.join(base, '..', '..', 'config', 'session_config.json'))
-    ports_cfg = os.path.abspath(os.path.join(base, '..', '..', 'config', 'ports_config.json'))
 
     try:
-        with open(cfg, 'r', encoding='utf-8') as f:
-            session = json.load(f)
+        with open(cfg, 'rb') as f:
+            session_data = f.read()
+
+        port = json.loads(session_data).get('PORT')
     except Exception as e:
         messagebox.showerror("Erro", f"Não consegui ler {cfg}: {e}")
-        return
 
-    port = session.get('PORT')
+        return False
 
     if not port:
-        messagebox.showerror("Erro", "Não achei a chave 'port' no JSON")
-        return
+        messagebox.showerror("Erro", "Não achei a chave 'PORT' no JSON")
 
-    # 2) localiza o ampy.exe no venv
-    #    sys.executable é .../venv/Scripts/python.exe
-    scripts_dir = os.path.dirname(sys.executable)
+        return False
 
-    if sys.platform.startswith('win'):
-        ampy_exe = os.path.join(scripts_dir, 'ampy.exe')
-    else:
-        ampy_exe = os.path.join(scripts_dir, 'ampy')  # num *nix seria venv/bin/ampy
+    # Os protocolos do ESP leem as chaves em maiúsculas; a tela de portas grava em minúsculas
+    ports = {key.upper(): value for key, value in load_ports_config().items()}
+    ports_data = json.dumps(ports, indent=4).encode('utf-8')
 
-    if not os.path.isfile(ampy_exe):
-        messagebox.showerror("Erro", f"Não achei o ampy em {ampy_exe}\nInstale com pip install adafruit-ampy")
+    while True:
+        try:
+            with EspFiles(port) as esp:
+                esp.put('config/session_config.json', session_data)
+                esp.put('config/ports_config.json', ports_data)
 
-        return
+            messagebox.showinfo("Sucesso", "Configurações enviadas ao ESP!")
 
-    # 4) envia o arquivo
-    put_session_config_cmd = [
-        ampy_exe, '--port', port,
-        'put', cfg, 'config/session_config.json'
-    ]
-
-    put_ports_config_cmd = [
-        ampy_exe, '--port', port,
-        'put', cfg, 'config/session_config.json'
-    ]
-
-    try:
-        subprocess.run(put_session_config_cmd, check=True)
-        messagebox.showinfo("Sucesso", "Configurações da seção enviado ao ESP!")
-    except subprocess.CalledProcessError as e:
-        messagebox.showerror("Erro de envio", f"Falhou ao executar:\n{e.cmd}\n{e}")
-
-    try:
-        subprocess.run(put_ports_config_cmd, check=True)
-        messagebox.showinfo("Sucesso", "Configurações das portas enviado ao ESP!")
-    except subprocess.CalledProcessError as e:
-        messagebox.showerror("Erro de envio", f"Falhou ao executar:\n{e.cmd}\n{e}")
-
-    reset_esp = [
-        ampy_exe, '--port', port,
-        'reset'
-    ]
-
-    soft_reset_esp()
+            return True
+        except EspError as e:
+            if not messagebox.askretrycancel("Erro de envio", f"Falha ao enviar as configurações ao ESP:\n{e}"):
+                return False
 
 
 # Initial screen function

@@ -31,7 +31,14 @@ class ESPSerialClient:
 
             return
         try:
-            self.ser = serial.Serial(port=self.port, baudrate=self.baud, timeout=1)
+            # DTR e RTS ficam desligados desde a abertura: mexer nessas linhas já deixou o USB-serial do TR mudo
+            self.ser = serial.Serial()
+            self.ser.port = self.port
+            self.ser.baudrate = self.baud
+            self.ser.timeout = 1
+            self.ser.dtr = False
+            self.ser.rts = False
+            self.ser.open()
             time.sleep(2)
             self.ser.reset_input_buffer()
             self.ser.reset_output_buffer()
@@ -127,19 +134,3 @@ class ESPSerialClient:
         notify('O ESP não respondeu a tempo. Verifique o cabo e a alimentação.')
 
         return False, responses
-
-
-def soft_reset_esp():
-    """
-    Envia Ctrl-D para forçar um soft reboot do MicroPython no ESP32.
-    Funciona porque no REPL o Ctrl-D faz um soft reset.
-    """
-    with open('src/config/session_config.json', 'r', encoding='utf-8') as f:
-        session = json.load(f)
-
-    port = session.get('PORT')
-    ser = serial.Serial(port, baudrate=115200, timeout=1)
-    time.sleep(0.1)  # deixa a porta estabilizar
-    ser.write(b'\x04')  # Ctrl-D
-    ser.flush()
-    ser.close()
