@@ -2,6 +2,7 @@ import tkinter as tk
 from tkinter import ttk
 import json
 import os
+import queue
 from threading import Thread
 from time import sleep
 
@@ -14,6 +15,11 @@ translate_types = {
     "Simples": "Simple",
     "Escolha": "Choice",
 }
+
+# Tempo máximo de espera pelo fim de cada protocolo, em segundos (familiarização dura até ~45 s e o teste até ~180 s)
+FAMILIARIZATION_TIMEOUT = 120
+TEST_TIMEOUT = 300
+UI_POLL_MS = 100
 
 
 class TestExecutionScreen:
@@ -39,6 +45,8 @@ class TestExecutionScreen:
         self.current_index = tk.IntVar(value=0)
 
         self.ser = ESPSerialClient()
+        # O Tkinter só pode ser usado pela thread principal: as threads de trabalho enfileiram as ações aqui
+        self.ui_queue = queue.Queue()
 
         self.setup_ui()
 
@@ -112,34 +120,79 @@ class TestExecutionScreen:
         for btn in (self.familiarization_button, self.test_button, self.end_button):
             btn.config(state="normal")
 
+    def _run_in_ui(self, func, *args, **kwargs):
+        """Agenda a função para rodar na thread principal. Única forma de uma thread de trabalho mexer na tela."""
+        self.ui_queue.put((func, args, kwargs))
+
+    def _alert(self, message, duration=3000):
+        self._run_in_ui(TempAlert, self.root, message, duration=duration)
+
+    def _process_ui_queue(self):
+        try:
+            while True:
+                func, args, kwargs = self.ui_queue.get_nowait()
+
+                try:
+                    func(*args, **kwargs)
+                except Exception as e:
+                    print(f"Erro ao atualizar a tela: {e}")
+        except queue.Empty:
+            pass
+
+        # A janela pode ter sido destruída por uma das ações (fim da coleta)
+        try:
+            self.root.after(UI_POLL_MS, self._process_ui_queue)
+        except tk.TclError:
+            pass
+
     def run_familiarization(self):
         i = self.current_index.get()
 
         def exec_familiarization():
-            self._disable_all_buttons()
-            self.ser.send_command_and_wait(self.root, f'F{sense.upper()[0]}{translate_types[test_type].upper()[0]}')
-            self._enable_all_buttons()
+            try:
+                self.ser.send_command_and_wait(
+                    f'F{sense.upper()[0]}{translate_types[test_type].upper()[0]}',
+                    on_message=self._alert,
+                    timeout=FAMILIARIZATION_TIMEOUT,
+                )
+            finally:
+                self._run_in_ui(self._enable_all_buttons)
 
         if i < self.total_tests:
             sense, test_type = self.all_tests[i]
-            # Simulando a chamada da função de familiarização
+            self._disable_all_buttons()
             Thread(target=exec_familiarization, daemon=True).start()
 
     def run_test_sequence(self):
         i = self.current_index.get()
-        sense, test_type = self.all_tests[i]
 
         if i >= self.total_tests:
             return
 
-        def exec_and_update():
-            self._disable_all_buttons()
-            self.ser.send_command_and_wait(self.root, f'T{sense.upper()[0]}{translate_types[test_type].upper()[0]}')
-            self._enable_all_buttons()
-            self.current_index.set(i + 1)
-            self.update_current_test_label()
+        sense, test_type = self.all_tests[i]
 
+        def exec_and_update():
+            successful = False
+
+            try:
+                successful, _ = self.ser.send_command_and_wait(
+                    f'T{sense.upper()[0]}{translate_types[test_type].upper()[0]}',
+                    on_message=self._alert,
+                    timeout=TEST_TIMEOUT,
+                )
+            finally:
+                self._run_in_ui(self._finish_test, i, successful)
+
+        self._disable_all_buttons()
         Thread(target=exec_and_update, daemon=True).start()
+
+    def _finish_test(self, index, successful):
+        self._enable_all_buttons()
+
+        # Só avança para o próximo teste quando o ESP confirmou o fim deste; senão o mesmo teste pode ser repetido
+        if successful:
+            self.current_index.set(index + 1)
+            self.update_current_test_label()
 
     def end_test(self):
         # 1) desabilita botões
@@ -152,8 +205,8 @@ class TestExecutionScreen:
 
     def _retrieve_and_close(self):
         # roda a função de fato (que faz o serial, salva arquivos...)
-        TempAlert(self.root, "Processando os resultados obtidos...", duration=3000)
-        get_test_files(self.root)
+        self._alert("Processando os resultados obtidos...", duration=3000)
+        get_test_files(self.root, alert=self._alert)
 
         def on_done():
             self.root.config(cursor="")
@@ -161,10 +214,11 @@ class TestExecutionScreen:
             from src.interface.gui.initial_screen import initial_screen
             initial_screen()
 
-        self.root.after(0, on_done)
+        self._run_in_ui(on_done)
 
     def start(self):
         self.ser.open()
+        self.root.after(UI_POLL_MS, self._process_ui_queue)
         self.root.mainloop()
 
 

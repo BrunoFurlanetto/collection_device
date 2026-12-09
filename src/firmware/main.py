@@ -1,6 +1,7 @@
 import json
 import sys
 import uselect
+from machine import Pin
 
 from protocols.auditory.familiarization import auditory_choice_familiarization, auditory_simple_familiarization
 from protocols.auditory.main_test import auditory_choice_test, auditory_simple_test
@@ -21,6 +22,35 @@ except Exception as e:
     sys.print_exception(e)
 
 
+# Protocolos por comando: 1º caractere (T = teste, F = familiarização), 2º a via, 3º o tipo (S = simples, senão escolha)
+PROTOCOLS = {
+    'T': {
+        'V': (visual_simple_test, visual_choice_test),
+        'A': (auditory_simple_test, auditory_choice_test),
+        'T': (tactile_simple_test, tactile_choice_test),
+    },
+    'F': {
+        'V': (visual_simple_familiarization, visual_choice_familiarization),
+        'A': (auditory_simple_familiarization, auditory_choice_familiarization),
+        'T': (tactile_simple_familiarization, tactile_choice_familiarization),
+    },
+}
+
+
+def silence_outputs():
+    """Desliga buzzers e vibracalls depois de um protocolo interrompido por exceção."""
+    try:
+        with open('config/ports_config.json', 'r') as f:
+            ports = json.load(f)
+
+        buzzer.init_all(ports)
+
+        for key in ('RIGHT_VIBRACALL', 'LEFT_VIBRACALL'):
+            Pin(ports[key], Pin.OUT, value=0)
+    except Exception as e:
+        sys.print_exception(e)
+
+
 def handle_command(command):
     """
     Handle a command received over serial.
@@ -32,65 +62,32 @@ def handle_command(command):
 
     cmd = command.strip()
 
-    # se iniciar com T:
-    if cmd.startswith("T"):
-        via = cmd[1]
-        tipo = cmd[2]
-
-        if via == 'V':
-            if tipo == 'S':
-                visual_simple_test()
-                sys.stdout.write('SUCCESS\n')
-            else:
-                visual_choice_test()
-                sys.stdout.write('SUCCESS\n')
-
-        if via == 'A':
-            if tipo == 'S':
-                auditory_simple_test()
-                sys.stdout.write('SUCCESS\n')
-            else:
-                auditory_choice_test()
-                sys.stdout.write('SUCCESS\n')
-
-        if via == 'T':
-            if tipo == 'S':
-                tactile_simple_test()
-                sys.stdout.write('SUCCESS\n')
-            else:
-                tactile_choice_test()
-                sys.stdout.write('SUCCESS\n')
-        else:
-            sys.stdout.write("ERROR:INVALID_COMMAND\n")
-    elif cmd.startswith("F"):
-        via = cmd[1]
-        tipo = cmd[2]
-
-        if via == 'V':
-            if tipo == 'S':
-                visual_simple_familiarization()
-                sys.stdout.write('SUCCESS\n')
-            else:
-                visual_choice_familiarization()
-                sys.stdout.write('SUCCESS\n')
-
-        if via == 'A':
-            if tipo == 'S':
-                auditory_simple_familiarization()
-                sys.stdout.write('SUCCESS\n')
-            else:
-                auditory_choice_familiarization()
-                sys.stdout.write('SUCCESS\n')
-
-        if via == 'T':
-            if tipo == 'S':
-                tactile_simple_familiarization()
-                sys.stdout.write('SUCCESS\n')
-            else:
-                tactile_choice_familiarization()
-                sys.stdout.write('SUCCESS\n')
-    else:
+    if len(cmd) < 3 or cmd[0] not in PROTOCOLS:
         sys.stdout.write("ERROR:UNKNOWN_COMMAND\n")
+
+        return
+
+    protocols = PROTOCOLS[cmd[0]].get(cmd[1])
+
+    if protocols is None:
+        sys.stdout.write("ERROR:INVALID_COMMAND\n")
+
+        return
+
+    protocol = protocols[0] if cmd[2] == 'S' else protocols[1]
+
+    # Uma exceção no protocolo não pode derrubar o loop principal: a GUI recebe o erro em uma linha só e o ESP segue
+    # respondendo aos próximos comandos
+    try:
+        protocol()
+    except Exception as e:
+        silence_outputs()
+        message = '{}: {}'.format(type(e).__name__, e).replace('\r', ' ').replace('\n', ' ')
+        sys.stdout.write('ERROR:{}\n'.format(message))
+
+        return
+
+    sys.stdout.write('SUCCESS\n')
 
 
 def readSerial():

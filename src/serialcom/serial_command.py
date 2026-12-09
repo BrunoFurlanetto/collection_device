@@ -2,8 +2,6 @@ import json
 import time
 import serial
 
-from src.interface.gui.temp_messages import TempAlert
-
 
 class ESPSerialClient:
     """
@@ -45,53 +43,88 @@ class ESPSerialClient:
         if self.ser and self.ser.is_open:
             self.ser.close()
 
-    def send_command_and_wait(self, master, command, success_resp='SUCCESS', retry_on_unknown=True, max_retries=5, read_interval=0.1):
+    def send_command_and_wait(self, command, on_message=None, success_resp='SUCCESS', timeout=300,
+                              retry_on_unknown=True, max_retries=5, read_interval=0.1):
         """
         Send a command to the ESP and wait for a specific success response.
 
+        Runs in a worker thread, so it never touches Tkinter: every message goes to `on_message`, which must hand it
+        over to the main thread.
+
         :param command: Command string (no newline appended).
+        :param on_message: Callable receiving each line sent by the ESP (and the failure reason, if any).
         :param success_resp: The response indicating success.
+        :param timeout: Max time in seconds to wait for the success response.
         :param retry_on_unknown: If True, retry command when receiving UNKNOWN_COMMAND.
         :param max_retries: Max number of retries on unknown command.
-        :param read_interval: Delay between read attempts.
+        :param read_interval: Delay before resending a command.
         :return: (successful, list_of_responses)
         """
-        if not self.ser or not self.ser.is_open:
-            self.open()
-
+        notify = on_message or (lambda message: None)
         responses = []
         retries = 0
         cmd = command.strip()
+        pending = b''
 
-        # send first time
-        self.ser.write(cmd.encode('utf-8'))
-        self.ser.flush()
+        try:
+            if not self.ser or not self.ser.is_open:
+                self.open()
 
-        while True:
-            line = self.ser.readline().decode('utf-8', errors='ignore').strip()
+            # Descarta sobras de comandos anteriores para não confundir a resposta deste
+            self.ser.reset_input_buffer()
+            self.ser.write(cmd.encode('utf-8'))
+            self.ser.flush()
+            deadline = time.monotonic() + timeout
 
-            if line:
+            while time.monotonic() < deadline:
+                chunk = self.ser.readline()
+
+                if not chunk:
+                    continue
+
+                # O readline devolve uma linha pela metade quando o timeout da porta cai no meio dela
+                pending += chunk
+
+                if not pending.endswith(b'\n'):
+                    continue
+
+                line = pending.decode('utf-8', errors='ignore').strip()
+                pending = b''
+
+                if not line:
+                    continue
+
                 if retry_on_unknown and line == 'ERROR:UNKNOWN_COMMAND':
                     retries += 1
 
                     if retries > max_retries:
+                        notify('O ESP não reconheceu o comando.')
 
-                        break
-                    # retry sending
+                        return False, responses
+
+                    time.sleep(read_interval)
                     self.ser.write(cmd.encode('utf-8'))
                     self.ser.flush()
-                    time.sleep(read_interval)
 
                     continue
-                else:
-                    responses.append(line)
 
-                    if line == success_resp:
-                        return True, responses
+                responses.append(line)
 
-                    TempAlert(master, line)
-            else:
-                time.sleep(read_interval)
+                if line == success_resp:
+                    return True, responses
+
+                if line.startswith('ERROR:'):
+                    notify(f'Erro no ESP: {line[len("ERROR:"):]}')
+
+                    return False, responses
+
+                notify(line)
+        except (serial.SerialException, RuntimeError) as e:
+            notify(f'Falha na comunicação com o ESP: {e}')
+
+            return False, responses
+
+        notify('O ESP não respondeu a tempo. Verifique o cabo e a alimentação.')
 
         return False, responses
 

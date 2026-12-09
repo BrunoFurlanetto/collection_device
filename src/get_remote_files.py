@@ -11,11 +11,18 @@ stimuli = ['visual', 'auditory', 'tactile']
 # get_test_files('com5', 'jota', 'jota')
 
 
-def get_test_files(master):
+def get_test_files(master, alert=None):
     """
     Function responsible for taking the files from the microcontroller's memory and saving them in the local repository
+    :param master: Tkinter window that owns the alerts
+    :param alert: Callable(message, duration=...) that shows an alert; required when running outside the main thread,
+        since Tkinter can only be used by the main thread
     :return: The function has no return
     """
+    if alert is None:
+        def alert(message, duration=3000):
+            TempAlert(master, message, duration=duration)
+
     with open('src/config/session_config.json', 'r') as f:
         SESSION_CONFIG = json.load(f)
 
@@ -46,7 +53,7 @@ def get_test_files(master):
                 shell=True
             )
         except Exception as e:
-            TempAlert(master, f'Erro: {e}')
+            alert(f'Erro: {e}')
 
         try:
             command = f'venv\\Scripts\\ampy -p {port} get {stimulus}_choice_test.dat results\\tre_{stimulus[0:1]}_{participant_code}_{date}.dat'
@@ -67,11 +74,11 @@ def get_test_files(master):
                 shell=True
             )
         except Exception as e:
-            TempAlert(master, f'Erro: {e}')
+            alert(f'Erro: {e}')
 
-    TempAlert(master, 'Os arquivos resultantes dos testes estão na pasta "results".', duration=2000)
+    alert('Os arquivos resultantes dos testes estão na pasta "results".', duration=2000)
     sleep(2)
-    TempAlert(master, f'Arquivos dos seguintes testes não foram encontrados: {", ".join(tests_not_found)}.', duration=5000)
+    alert(f'Arquivos dos seguintes testes não foram encontrados: {", ".join(tests_not_found)}.', duration=5000)
     sleep(5)
 
     return
